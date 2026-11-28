@@ -7,6 +7,7 @@ import { apiSuccess, apiError, apiUnauthorized } from "@/lib/api-response";
 export async function GET(request: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return apiUnauthorized();
+  const userId = session.user.id!;
 
   const { searchParams } = new URL(request.url);
   const month = parseInt(searchParams.get("month") ?? String(new Date().getMonth() + 1));
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest) {
   const endDate = new Date(year, month, 0, 23, 59, 59, 999);
 
   const budgets = await prisma.budget.findMany({
-    where: { userId: session.user.id, month, year },
+    where: { userId, month, year },
     include: { category: true },
   });
 
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
     budgets.map(async (budget) => {
       const spent = await prisma.transaction.aggregate({
         where: {
-          userId: session.user.id,
+          userId,
           categoryId: budget.categoryId,
           type: "EXPENSE",
           date: { gte: startDate, lte: endDate },

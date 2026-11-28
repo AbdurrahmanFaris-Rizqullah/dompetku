@@ -1,36 +1,173 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Dompetku 💰
 
-## Getting Started
+Aplikasi manajemen keuangan pribadi modern berbasis web — multi-user, aman, dan dirancang untuk penggunaan harian.
 
-First, run the development server:
+## Fitur Utama
+
+- 🔐 **Autentikasi multi-user** — registrasi, login, logout, ganti password
+- 💳 **Manajemen akun** — tunai, bank, e-wallet, akun kustom
+- 📊 **Transaksi lengkap** — pemasukan, pengeluaran, transfer antar akun
+- 📈 **Laporan keuangan** — bulanan, tahunan, grafik Recharts, ekspor CSV
+- 🎯 **Anggaran** — batas pengeluaran per kategori dengan indikator visual
+- 🐷 **Target tabungan** — pantau progress tabungan dengan kontribusi terlacak
+- 🧾 **Upload struk** — lampiran receipt via Cloudinary
+- 📱 **Responsif** — sidebar desktop + bottom nav mobile
+
+## Tech Stack
+
+| Layer | Teknologi |
+|---|---|
+| Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS v4 |
+| Auth | Auth.js v5 (next-auth@beta) + bcryptjs |
+| Database | PostgreSQL + Prisma ORM |
+| Charts | Recharts |
+| Icons | Lucide React |
+| Upload | Cloudinary |
+| Deploy | Vercel |
+
+## Setup
+
+### 1. Clone & Install
+
+```bash
+git clone <repo>
+cd dompetku
+npm install --legacy-peer-deps
+```
+
+### 2. Environment Variables
+
+```bash
+cp .env.example .env
+```
+
+Isi `.env`:
+
+```env
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/dompetku"
+AUTH_SECRET="generate-dengan-openssl-rand-base64-32"
+NEXTAUTH_URL="http://localhost:3000"
+
+# Cloudinary (opsional untuk upload struk)
+CLOUDINARY_CLOUD_NAME="your-cloud-name"
+CLOUDINARY_API_KEY="your-api-key"
+CLOUDINARY_API_SECRET="your-api-secret"
+NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME="your-cloud-name"
+```
+
+### 3. Database
+
+```bash
+# Push schema ke database
+npx prisma db push
+
+# Generate Prisma client
+npx prisma generate
+
+# (Opsional) Seed data demo
+npm run db:seed
+```
+
+### 4. Jalankan
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Buka [http://localhost:3000](http://localhost:3000)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Demo Account (setelah seed)
+- **Email:** demo@dompetku.app
+- **Password:** Demo1234!
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Struktur Folder
 
-## Learn More
+```
+dompetku/
+├── app/
+│   ├── (app)/          # Halaman yang dilindungi autentikasi
+│   │   ├── page.tsx    # Dashboard / Overview
+│   │   ├── transactions/
+│   │   ├── accounts/
+│   │   ├── reports/
+│   │   ├── budgets/
+│   │   ├── savings/
+│   │   └── settings/
+│   ├── (auth)/         # Halaman autentikasi
+│   │   ├── login/
+│   │   ├── register/
+│   │   └── forgot-password/
+│   └── api/            # Route Handlers
+│       ├── auth/
+│       ├── accounts/
+│       ├── categories/
+│       ├── transactions/
+│       ├── transfers/
+│       ├── budgets/
+│       ├── savings/
+│       ├── reports/
+│       └── upload/
+├── components/
+│   ├── layout/         # AppSidebar, MobileNavigation
+│   ├── dashboard/      # DashboardClient
+│   ├── transactions/   # TransactionItem, TransactionModal, etc.
+│   ├── accounts/       # AccountsClient, AccountFormModal
+│   ├── reports/        # ReportsClient
+│   ├── budgets/        # BudgetsClient
+│   ├── savings/        # SavingsClient
+│   ├── settings/       # SettingsClient
+│   ├── charts/         # Recharts wrappers
+│   └── ui/             # Modal, EmptyState, Skeleton, etc.
+├── lib/
+│   ├── prisma.ts       # Prisma singleton
+│   ├── auth.ts         # Auth.js config
+│   ├── utils.ts        # Formatter, helpers
+│   ├── validations.ts  # Zod schemas
+│   ├── cloudinary.ts   # Cloudinary integration
+│   └── default-data.ts # Default categories & colors
+├── prisma/
+│   ├── schema.prisma   # Database schema
+│   └── seed.ts         # Seed script
+└── middleware.ts        # Route protection
+```
 
-To learn more about Next.js, take a look at the following resources:
+## API Endpoints
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Method | Endpoint | Deskripsi |
+|--------|----------|-----------|
+| POST | `/api/auth/register` | Registrasi user baru |
+| GET/POST | `/api/accounts` | Daftar & buat akun |
+| PATCH/DELETE | `/api/accounts/[id]` | Update & hapus akun |
+| GET/POST | `/api/categories` | Daftar & buat kategori |
+| GET/POST | `/api/transactions` | Daftar & buat transaksi |
+| PATCH/DELETE | `/api/transactions/[id]` | Update & hapus transaksi |
+| GET/POST | `/api/transfers` | Transfer antar akun |
+| GET | `/api/dashboard` | Data dashboard overview |
+| GET | `/api/reports` | Laporan bulanan/tahunan |
+| GET | `/api/reports/export` | Ekspor CSV |
+| GET/POST | `/api/budgets` | Kelola anggaran |
+| GET/POST | `/api/savings` | Kelola target tabungan |
+| POST | `/api/savings/[id]/contribute` | Tambah kontribusi tabungan |
+| POST | `/api/upload` | Upload struk/lampiran |
+| GET/PATCH | `/api/user/profile` | Profil user |
+| POST | `/api/user/password` | Ganti password |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Keamanan
 
-## Deploy on Vercel
+- Password di-hash dengan bcryptjs (salt rounds: 12)
+- Setiap endpoint verifikasi kepemilikan data dari sesi (tidak percaya client)
+- Validasi input dengan Zod di semua endpoint
+- Middleware melindungi semua route app
+- Cloudinary credentials tidak pernah dikirim ke frontend
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Deploy ke Vercel
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Push ke GitHub
+2. Import project di [vercel.com](https://vercel.com)
+3. Set environment variables di Vercel dashboard
+4. Gunakan Vercel Postgres atau Supabase/Neon untuk PostgreSQL
+5. Deploy
+
+---
+
+Made with ❤️ for daily financial management
