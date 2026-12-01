@@ -36,21 +36,17 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return apiError(parsed.error.errors[0]?.message ?? "Data tidak valid");
     }
 
-    // Verify account if changed
-    if (parsed.data.accountId) {
-      const account = await prisma.account.findFirst({
-        where: { id: parsed.data.accountId, userId: session.user.id },
-      });
-      if (!account) return apiError("Akun tidak ditemukan", 404);
-    }
-
-    // Verify category if changed
-    if (parsed.data.categoryId) {
-      const category = await prisma.category.findFirst({
-        where: { id: parsed.data.categoryId, userId: session.user.id },
-      });
-      if (!category) return apiError("Kategori tidak ditemukan", 404);
-    }
+    // Verify account and category ownership in parallel when changed
+    const [account, category] = await Promise.all([
+      parsed.data.accountId
+        ? prisma.account.findFirst({ where: { id: parsed.data.accountId, userId: session.user.id } })
+        : Promise.resolve(true),
+      parsed.data.categoryId
+        ? prisma.category.findFirst({ where: { id: parsed.data.categoryId, userId: session.user.id } })
+        : Promise.resolve(true),
+    ]);
+    if (!account) return apiError("Akun tidak ditemukan", 404);
+    if (!category) return apiError("Kategori tidak ditemukan", 404);
 
     const updated = await prisma.transaction.update({
       where: { id },

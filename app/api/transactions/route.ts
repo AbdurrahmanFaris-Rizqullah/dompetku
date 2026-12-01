@@ -35,11 +35,7 @@ export async function GET(request: NextRequest) {
   const [transactions, total] = await Promise.all([
     prisma.transaction.findMany({
       where,
-      include: {
-        category: true,
-        account: true,
-        attachment: true,
-      },
+      include: { category: true, account: true, attachment: true },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       take: limit,
       skip: (page - 1) * limit,
@@ -61,16 +57,12 @@ export async function POST(request: NextRequest) {
       return apiError(parsed.error.errors[0]?.message ?? "Data tidak valid");
     }
 
-    // Verify account ownership
-    const account = await prisma.account.findFirst({
-      where: { id: parsed.data.accountId, userId: session.user.id },
-    });
+    // Verify account and category ownership in parallel
+    const [account, category] = await Promise.all([
+      prisma.account.findFirst({ where: { id: parsed.data.accountId, userId: session.user.id } }),
+      prisma.category.findFirst({ where: { id: parsed.data.categoryId, userId: session.user.id } }),
+    ]);
     if (!account) return apiError("Akun tidak ditemukan", 404);
-
-    // Verify category ownership
-    const category = await prisma.category.findFirst({
-      where: { id: parsed.data.categoryId, userId: session.user.id },
-    });
     if (!category) return apiError("Kategori tidak ditemukan", 404);
 
     const transaction = await prisma.transaction.create({

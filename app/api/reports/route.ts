@@ -8,7 +8,7 @@ export async function GET(request: NextRequest) {
   if (!session?.user?.id) return apiUnauthorized();
 
   const { searchParams } = new URL(request.url);
-  const type = searchParams.get("type") ?? "monthly"; // monthly | yearly
+  const type = searchParams.get("type") ?? "monthly";
   const month = parseInt(searchParams.get("month") ?? String(new Date().getMonth() + 1));
   const year = parseInt(searchParams.get("year") ?? String(new Date().getFullYear()));
 
@@ -23,42 +23,51 @@ export async function GET(request: NextRequest) {
     const prevStart = new Date(prevYear, prevMonth - 1, 1);
     const prevEnd = new Date(prevYear, prevMonth, 0, 23, 59, 59, 999);
 
-    const [income, expense, prevIncome, prevExpense, categoryBreakdown, accountBreakdown, transactions] = await Promise.all([
-      prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
-      prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
-      prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: prevStart, lte: prevEnd } }, _sum: { amount: true } }),
-      prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: prevStart, lte: prevEnd } }, _sum: { amount: true } }),
-      prisma.transaction.groupBy({
-        by: ["categoryId"],
-        where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } },
-        _sum: { amount: true },
-        orderBy: { _sum: { amount: "desc" } },
-      }),
-      prisma.transaction.groupBy({
-        by: ["accountId"],
-        where: { userId, date: { gte: startDate, lte: endDate } },
-        _sum: { amount: true },
-      }),
-      prisma.transaction.findMany({
-        where: { userId, date: { gte: startDate, lte: endDate } },
-        include: { category: true, account: true },
-        orderBy: { date: "desc" },
-      }),
+    const [income, expense, prevIncome, prevExpense, categoryBreakdown, accountBreakdown, transactions] =
+      await Promise.all([
+        prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
+        prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
+        prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: prevStart, lte: prevEnd } }, _sum: { amount: true } }),
+        prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: prevStart, lte: prevEnd } }, _sum: { amount: true } }),
+        prisma.transaction.groupBy({
+          by: ["categoryId"],
+          where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } },
+          _sum: { amount: true },
+          orderBy: { _sum: { amount: "desc" } },
+        }),
+        prisma.transaction.groupBy({
+          by: ["accountId"],
+          where: { userId, date: { gte: startDate, lte: endDate } },
+          _sum: { amount: true },
+        }),
+        prisma.transaction.findMany({
+          where: { userId, date: { gte: startDate, lte: endDate } },
+          include: { category: true, account: true },
+          orderBy: { date: "desc" },
+        }),
+      ]);
+
+    // Collect IDs, then fetch all categories and accounts in one query each
+    const categoryIds = categoryBreakdown.map((cb) => cb.categoryId).filter(Boolean) as string[];
+    const accountIds = accountBreakdown.map((ab) => ab.accountId);
+
+    const [categories, accounts] = await Promise.all([
+      prisma.category.findMany({ where: { id: { in: categoryIds } } }),
+      prisma.account.findMany({ where: { id: { in: accountIds } } }),
     ]);
 
-    const categoryDetails = await Promise.all(
-      categoryBreakdown.map(async (cb) => {
-        const cat = await prisma.category.findUnique({ where: { id: cb.categoryId } });
-        return { category: cat, amount: Number(cb._sum.amount ?? 0) };
-      })
-    );
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    const accountMap = new Map(accounts.map((a) => [a.id, a]));
 
-    const accountDetails = await Promise.all(
-      accountBreakdown.map(async (ab) => {
-        const acc = await prisma.account.findUnique({ where: { id: ab.accountId } });
-        return { account: acc, amount: Number(ab._sum.amount ?? 0) };
-      })
-    );
+    const categoryDetails = categoryBreakdown.map((cb) => ({
+      category: cb.categoryId ? (categoryMap.get(cb.categoryId) ?? null) : null,
+      amount: Number(cb._sum.amount ?? 0),
+    }));
+
+    const accountDetails = accountBreakdown.map((ab) => ({
+      account: accountMap.get(ab.accountId) ?? null,
+      amount: Number(ab._sum.amount ?? 0),
+    }));
 
     return apiSuccess({
       type: "monthly",
@@ -79,25 +88,35 @@ export async function GET(request: NextRequest) {
     const startDate = new Date(year, 0, 1);
     const endDate = new Date(year, 11, 31, 23, 59, 59, 999);
 
-    const monthlyData = await Promise.all(
-      Array.from({ length: 12 }, (_, i) => {
-        const monthStart = new Date(year, i, 1);
-        const monthEnd = new Date(year, i + 1, 0, 23, 59, 59, 999);
-        return Promise.all([
-          prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: monthStart, lte: monthEnd } }, _sum: { amount: true } }),
-          prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: monthStart, lte: monthEnd } }, _sum: { amount: true } }),
-        ]).then(([inc, exp]) => ({
-          month: i + 1,
-          income: Number(inc._sum.amount ?? 0),
-          expense: Number(exp._sum.amount ?? 0),
-        }));
-      })
-    );
-
-    const [totalIncome, totalExpense] = await Promise.all([
+    // Replace 24 aggregate queries with a single $queryRaw grouped by month
+    const [rawMonthlyData, totalIncome, totalExpense] = await Promise.all([
+      prisma.$queryRaw<{ month: number; income: number; expense: number }[]>`
+        SELECT
+          EXTRACT(MONTH FROM date AT TIME ZONE 'Asia/Jakarta')::int AS month,
+          SUM(CASE WHEN type = 'INCOME' THEN amount ELSE 0 END) AS income,
+          SUM(CASE WHEN type = 'EXPENSE' THEN amount ELSE 0 END) AS expense
+        FROM transactions
+        WHERE "userId" = ${userId}
+          AND date >= ${startDate}
+          AND date <= ${endDate}
+        GROUP BY EXTRACT(MONTH FROM date AT TIME ZONE 'Asia/Jakarta')
+        ORDER BY month ASC
+      `,
       prisma.transaction.aggregate({ where: { userId, type: "INCOME", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
       prisma.transaction.aggregate({ where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } }, _sum: { amount: true } }),
     ]);
+
+    // Fill in months with no data as 0
+    const monthlyMap = new Map(rawMonthlyData.map((r) => [r.month, r]));
+    const monthlyData = Array.from({ length: 12 }, (_, i) => {
+      const m = i + 1;
+      const row = monthlyMap.get(m);
+      return {
+        month: m,
+        income: row ? Number(row.income) : 0,
+        expense: row ? Number(row.expense) : 0,
+      };
+    });
 
     const highestIncomeMonth = monthlyData.reduce((a, b) => (a.income > b.income ? a : b));
     const highestExpenseMonth = monthlyData.reduce((a, b) => (a.expense > b.expense ? a : b));

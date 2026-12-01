@@ -1,4 +1,4 @@
-import { auth } from "@/lib/auth";
+import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
@@ -8,8 +8,12 @@ const authRoutes = ["/login", "/register", "/forgot-password"];
 export default async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  const session = await auth();
-  const isAuthenticated = !!session?.user;
+  // Read JWT directly from cookie — no DB hit, much faster than calling auth()
+  const token = await getToken({
+    req: request,
+    secret: process.env.AUTH_SECRET,
+  });
+  const isAuthenticated = !!token;
 
   // Redirect authenticated users away from auth pages
   if (isAuthenticated && authRoutes.some((route) => pathname.startsWith(route))) {

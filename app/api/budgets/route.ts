@@ -16,33 +16,33 @@ export async function GET(request: NextRequest) {
   const startDate = new Date(year, month - 1, 1);
   const endDate = new Date(year, month, 0, 23, 59, 59, 999);
 
-  const budgets = await prisma.budget.findMany({
-    where: { userId, month, year },
-    include: { category: true },
-  });
+  // Fetch budgets and all spent amounts in parallel — 1 groupBy replaces N aggregate queries
+  const [budgets, spentByCategory] = await Promise.all([
+    prisma.budget.findMany({
+      where: { userId, month, year },
+      include: { category: true },
+    }),
+    prisma.transaction.groupBy({
+      by: ["categoryId"],
+      where: { userId, type: "EXPENSE", date: { gte: startDate, lte: endDate } },
+      _sum: { amount: true },
+    }),
+  ]);
 
-  // Calculate spent amount for each budget
-  const budgetsWithSpent = await Promise.all(
-    budgets.map(async (budget) => {
-      const spent = await prisma.transaction.aggregate({
-        where: {
-          userId,
-          categoryId: budget.categoryId,
-          type: "EXPENSE",
-          date: { gte: startDate, lte: endDate },
-        },
-        _sum: { amount: true },
-      });
-      const spentAmount = Number(spent._sum.amount ?? 0);
-      const budgetAmount = Number(budget.amount);
-      return {
-        ...budget,
-        spent: spentAmount,
-        remaining: budgetAmount - spentAmount,
-        percentage: budgetAmount > 0 ? Math.round((spentAmount / budgetAmount) * 100) : 0,
-      };
-    })
+  const spentMap = new Map(
+    spentByCategory.map((r) => [r.categoryId, Number(r._sum.amount ?? 0)])
   );
+
+  const budgetsWithSpent = budgets.map((budget) => {
+    const spentAmount = spentMap.get(budget.categoryId) ?? 0;
+    const budgetAmount = Number(budget.amount);
+    return {
+      ...budget,
+      spent: spentAmount,
+      remaining: budgetAmount - spentAmount,
+      percentage: budgetAmount > 0 ? Math.round((spentAmount / budgetAmount) * 100) : 0,
+    };
+  });
 
   return apiSuccess(budgetsWithSpent);
 }

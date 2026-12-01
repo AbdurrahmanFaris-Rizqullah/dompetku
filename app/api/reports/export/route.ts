@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
     },
     include: { category: true, account: true },
     orderBy: { date: "desc" },
+    take: 5000, // reasonable cap to prevent memory spike on large datasets
   });
 
   const headers = ["Tanggal", "Deskripsi", "Kategori", "Akun", "Jenis", "Metode Pembayaran", "Jumlah"];

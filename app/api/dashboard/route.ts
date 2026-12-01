@@ -12,11 +12,11 @@ export async function GET() {
   const startOfMonth = getStartOfMonth(now);
   const endOfMonth = getEndOfMonth(now);
 
-  // Previous month range
   const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const startOfPrevMonth = getStartOfMonth(prevMonth);
   const endOfPrevMonth = getEndOfMonth(prevMonth);
 
+  // Single parallel batch — no N+1
   const [
     accounts,
     currentIncome,
@@ -26,37 +26,36 @@ export async function GET() {
     recentTransactions,
     categoryExpenses,
     dailyData,
+    // Aggregate all account balances in one query each instead of per-account
+    allIncomeByAccount,
+    allExpenseByAccount,
+    allTransferInByAccount,
+    allTransferOutByAccount,
   ] = await Promise.all([
-    // All accounts
     prisma.account.findMany({
       where: { userId, isArchived: false },
     }),
 
-    // This month income
     prisma.transaction.aggregate({
       where: { userId, type: "INCOME", date: { gte: startOfMonth, lte: endOfMonth } },
       _sum: { amount: true },
     }),
 
-    // This month expense
     prisma.transaction.aggregate({
       where: { userId, type: "EXPENSE", date: { gte: startOfMonth, lte: endOfMonth } },
       _sum: { amount: true },
     }),
 
-    // Previous month income
     prisma.transaction.aggregate({
       where: { userId, type: "INCOME", date: { gte: startOfPrevMonth, lte: endOfPrevMonth } },
       _sum: { amount: true },
     }),
 
-    // Previous month expense
     prisma.transaction.aggregate({
       where: { userId, type: "EXPENSE", date: { gte: startOfPrevMonth, lte: endOfPrevMonth } },
       _sum: { amount: true },
     }),
 
-    // Recent transactions
     prisma.transaction.findMany({
       where: { userId },
       include: { category: true, account: true },
@@ -64,7 +63,6 @@ export async function GET() {
       take: 10,
     }),
 
-    // Category breakdown for this month
     prisma.transaction.groupBy({
       by: ["categoryId"],
       where: { userId, type: "EXPENSE", date: { gte: startOfMonth, lte: endOfMonth } },
@@ -73,7 +71,6 @@ export async function GET() {
       take: 6,
     }),
 
-    // Daily data for this month
     prisma.$queryRaw<{ day: string; income: number; expense: number }[]>`
       SELECT 
         DATE_TRUNC('day', date AT TIME ZONE 'Asia/Jakarta') as day,
@@ -86,48 +83,73 @@ export async function GET() {
       GROUP BY DATE_TRUNC('day', date AT TIME ZONE 'Asia/Jakarta')
       ORDER BY day ASC
     `,
+
+    // All income grouped by accountId — replaces per-account queries
+    prisma.transaction.groupBy({
+      by: ["accountId"],
+      where: { userId, type: "INCOME" },
+      _sum: { amount: true },
+    }),
+
+    prisma.transaction.groupBy({
+      by: ["accountId"],
+      where: { userId, type: "EXPENSE" },
+      _sum: { amount: true },
+    }),
+
+    prisma.transfer.groupBy({
+      by: ["toAccountId"],
+      where: {
+        toAccount: { userId },
+      },
+      _sum: { amount: true },
+    }),
+
+    prisma.transfer.groupBy({
+      by: ["fromAccountId"],
+      where: {
+        fromAccount: { userId },
+      },
+      _sum: { amount: true },
+    }),
   ]);
 
-  // Calculate total balance from all accounts
-  const accountsWithBalance = await Promise.all(
-    accounts.map(async (account) => {
-      const [income, expense, transferIn, transferOut] = await Promise.all([
-        prisma.transaction.aggregate({ where: { accountId: account.id, type: "INCOME" }, _sum: { amount: true } }),
-        prisma.transaction.aggregate({ where: { accountId: account.id, type: "EXPENSE" }, _sum: { amount: true } }),
-        prisma.transfer.aggregate({ where: { toAccountId: account.id }, _sum: { amount: true } }),
-        prisma.transfer.aggregate({ where: { fromAccountId: account.id }, _sum: { amount: true } }),
-      ]);
-      const balance =
-        Number(account.initialBalance) +
-        Number(income._sum.amount ?? 0) -
-        Number(expense._sum.amount ?? 0) +
-        Number(transferIn._sum.amount ?? 0) -
-        Number(transferOut._sum.amount ?? 0);
-      return { ...account, balance };
-    })
-  );
+  // Build lookup maps for O(1) access
+  const incomeMap = new Map(allIncomeByAccount.map((r) => [r.accountId, Number(r._sum.amount ?? 0)]));
+  const expenseMap = new Map(allExpenseByAccount.map((r) => [r.accountId, Number(r._sum.amount ?? 0)]));
+  const transferInMap = new Map(allTransferInByAccount.map((r) => [r.toAccountId, Number(r._sum.amount ?? 0)]));
+  const transferOutMap = new Map(allTransferOutByAccount.map((r) => [r.fromAccountId, Number(r._sum.amount ?? 0)]));
+
+  const accountsWithBalance = accounts.map((account) => {
+    const balance =
+      Number(account.initialBalance) +
+      (incomeMap.get(account.id) ?? 0) -
+      (expenseMap.get(account.id) ?? 0) +
+      (transferInMap.get(account.id) ?? 0) -
+      (transferOutMap.get(account.id) ?? 0);
+    return { ...account, balance };
+  });
 
   const totalBalance = accountsWithBalance.reduce((sum, a) => sum + a.balance, 0);
 
-  // Category details
-  const categoryDetails = await Promise.all(
-    categoryExpenses.map(async (ce) => {
-      const cat = await prisma.category.findUnique({ where: { id: ce.categoryId } });
-      return { category: cat, amount: Number(ce._sum.amount ?? 0) };
-    })
-  );
+  // Fetch all needed categories in one query
+  const categoryIds = categoryExpenses.map((ce) => ce.categoryId).filter(Boolean) as string[];
+  const categories = await prisma.category.findMany({
+    where: { id: { in: categoryIds } },
+  });
+  const categoryMap = new Map(categories.map((c) => [c.id, c]));
 
-  const thisMonthIncome = Number(currentIncome._sum.amount ?? 0);
-  const thisMonthExpense = Number(currentExpense._sum.amount ?? 0);
-  const prevMonthIncome = Number(prevIncome._sum.amount ?? 0);
-  const prevMonthExpense = Number(prevExpense._sum.amount ?? 0);
+  const categoryDetails = categoryExpenses.map((ce) => ({
+    category: ce.categoryId ? (categoryMap.get(ce.categoryId) ?? null) : null,
+    amount: Number(ce._sum.amount ?? 0),
+  }));
 
   return apiSuccess({
     totalBalance,
-    thisMonthIncome,
-    thisMonthExpense,
-    prevMonthIncome,
-    prevMonthExpense,
+    thisMonthIncome: Number(currentIncome._sum.amount ?? 0),
+    thisMonthExpense: Number(currentExpense._sum.amount ?? 0),
+    prevMonthIncome: Number(prevIncome._sum.amount ?? 0),
+    prevMonthExpense: Number(prevExpense._sum.amount ?? 0),
     accounts: accountsWithBalance,
     recentTransactions,
     categoryExpenses: categoryDetails,
